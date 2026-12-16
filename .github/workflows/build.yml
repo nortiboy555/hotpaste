@@ -1,0 +1,105 @@
+# Every push: unit tests, build, privacy audit of the built binaries, Windows end-to-end self-test.
+# Tag v*: the same, plus a GitHub release whose HotPaste.exe carries a signed build-provenance
+# attestation (verify with: gh attestation verify HotPaste.exe --repo nortiboy555/hotpaste).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write      # create the release on tags
+      id-token: write      # sign the provenance attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Unit tests (hotkey logic, settings)
+        run: dotnet run --project windows/tests/CoreTests.csproj -c Release
+
+      - name: Build HotPaste.exe
+        run: dotnet build windows/HotPaste.csproj -c Release
+
+      - name: Privacy audit of the built exe
+        shell: bash
+        run: audit/audit.sh
+
+      - name: End-to-end self-test on Windows (real hook, SendInput, clipboard)
+        shell: pwsh
+        run: |
+          $p = Start-Process windows/bin/Release/net48/HotPaste.exe -ArgumentList '--selftest','--quiet' -PassThru -Wait
+          Get-Content "$env:TEMP\HotPaste-selftest.txt" -ErrorAction SilentlyContinue
+          exit $p.ExitCode
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp windows/bin/Release/net48/HotPaste.exe windows/README.md dist/
+          cd dist
+          sha256sum HotPaste.exe > SHA256.txt
+          dotnet --version > SDK-VERSION.txt
+          7z a -tzip HotPaste-windows.zip HotPaste.exe README.md SHA256.txt > /dev/null
+          cat SHA256.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HotPaste-windows
+          path: dist/
+
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/HotPaste.exe
+            dist/HotPaste-windows.zip
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<NOTES
+          Built by GitHub Actions from commit ${GITHUB_SHA} (.NET SDK $(cat dist/SDK-VERSION.txt)).
+
+          SHA-256 of HotPaste.exe: \`$(cut -d' ' -f1 dist/SHA256.txt)\`
+
+          Check that this file was built here from this source:
+          \`gh attestation verify HotPaste.exe --repo ${GITHUB_REPOSITORY}\`
+
+          The privacy audit (no network code, no network libraries, no web addresses) is in the build log of this run.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" dist/HotPaste-windows.zip dist/HotPaste.exe dist/SHA256.txt \
+            --title "HotPaste $GITHUB_REF_NAME" --notes-file notes.md
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unit tests
+        run: ./test.sh
+
+      - name: Build (ad-hoc signed on CI)
+        run: ./build.sh
+
+      - name: Settings window self-test (offscreen)
+        run: build/HotPaste.app/Contents/MacOS/HotPaste --selftest-settings
+
+      - name: Privacy audit of the built app
+        run: audit/audit.sh

@@ -1,0 +1,13 @@
+# build outputs
+build/
+bin/
+obj/
+dist/
+*.pdb
+# macOS
+.DS_Store
+# local secrets never belong here
+.env
+*.key
+credentials.json
+secrets/
